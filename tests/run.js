@@ -1624,6 +1624,151 @@ await test('Mise à jour : les anciens points « silent » d\'un projet enregist
   assert(lines[1].split(';')[cols.indexOf('no_service')] === '1', 'CSV : ' + lines[1]);
 });
 
+// ---------- Enregistrer : fichier modifié sur le disque entre deux enregistrements (Dropbox) ----------
+// Modèle de l'erreur vue sur le terrain : le handle garde l'état du fichier lu sur le disque ;
+// si le fichier a changé depuis (Dropbox le retouche après chaque enregistrement), la fermeture
+// de l'écriture échoue avec InvalidStateError. Un handle repris du dossier est à jour.
+const INVALID_MSG = 'An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.';
+function fakeDisk() { return { version: 1, content: null, flaky: 0, dropbox: false }; }
+function fakeHandle(disk, name = 'Projet.walktest.json') {
+  let seen = disk.version;
+  return {
+    name, kind: 'file',
+    async isSameEntry(o) { return o.name === name; },
+    async createWritable() {
+      let data = null;
+      return {
+        async write(b) { data = b; },
+        async close() {
+          if (disk.flaky > 0) { disk.flaky--; disk.version++; throw new DOMException(INVALID_MSG, 'InvalidStateError'); }
+          if (seen !== disk.version) { seen = disk.version; throw new DOMException(INVALID_MSG, 'InvalidStateError'); }
+          disk.content = await data.text();
+          if (disk.dropbox) disk.version++;   // Dropbox retouche le fichier juste après
+          else seen = disk.version;
+        },
+      };
+    },
+  };
+}
+const fakeDir = disk => ({ calls: 0, async getFileHandle(name) { this.calls++; return fakeHandle(disk, name); } });
+const writeFake = async (h, blob) => { const w = await h.createWritable(); await w.write(blob); await w.close(); };
+
+// Avant la correction, js/filesave.js n'existe pas : le comportement d'alors (une seule écriture, sans reprise)
+// sert de repli pour que le test échoue avec le vrai symptôme, pas avec « module absent ».
+const fsv = await import('../js/filesave.js').catch(() => ({}));
+fsv.writeProjectFile ??= async ({ handle, makeBlob, write }) => { await write(handle, await makeBlob()); return { handle, how: 'direct', backupOk: true }; };
+fsv.isInvalidState ??= e => e && e.name === 'InvalidStateError';
+const noWait = async () => {};
+function saveEnv(disk, over = {}) {
+  const log = [];
+  const env = {
+    log, picked: [],
+    write: async (h, b) => { log.push('write'); await writeFake(h, b); },
+    backup: async () => { log.push('backup'); },
+    pickSaveAs: async name => { log.push('picker'); env.picked.push(name); return fakeHandle(disk, name); },
+    wait: async ms => { log.push('wait'); },
+    makeBlob: async () => new Blob(['{"v":1}'], { type: 'application/json' }),
+    ...over,
+  };
+  return env;
+}
+
+await test('Enregistrer : Dropbox retouche le fichier après chaque enregistrement, 5 enregistrements de suite sans perdre la mesure', async () => {
+  const disk = fakeDisk(); disk.dropbox = true;
+  const dir = fakeDir(disk);
+  let handle = fakeHandle(disk);
+  for (let i = 1; i <= 5; i++) {
+    const env = saveEnv(disk, { makeBlob: async () => new Blob([`{"save":${i}}`]) });
+    const r = await fsv.writeProjectFile({ ...env, handle, dir });
+    handle = r.handle;
+    assert(disk.content === `{"save":${i}}`, `enregistrement ${i} : fichier = ${disk.content}`);
+    assert(!env.picked.length, `enregistrement ${i} : « Enregistrer sous » proposé alors que le dossier permet de rafraîchir`);
+  }
+});
+
+await test('Enregistrer : la copie de secours est écrite avant toute tentative d\'écriture', async () => {
+  const disk = fakeDisk(); disk.dropbox = true;
+  const handle = fakeHandle(disk);
+  await writeFake(handle, new Blob(['0']));   // premier enregistrement ; Dropbox retouche : le handle est périmé
+  const env = saveEnv(disk);
+  await fsv.writeProjectFile({ ...env, handle, dir: fakeDir(disk) });
+  assert(env.log[0] === 'backup', 'ordre des opérations : ' + env.log.join(' > '));
+  assert(env.log.indexOf('backup') < env.log.indexOf('write'), 'écriture avant la copie de secours : ' + env.log.join(' > '));
+  assert(env.log.filter(x => x === 'backup').length === 1, 'copie de secours écrite plusieurs fois : ' + env.log.join(' > '));
+});
+
+await test('Enregistrer : échec passager sur le même handle (sans dossier) : nouvelle tentative, pas de « Enregistrer sous »', async () => {
+  const disk = fakeDisk(); disk.flaky = 1;
+  const env = saveEnv(disk);
+  const r = await fsv.writeProjectFile({ ...env, handle: fakeHandle(disk) });
+  assert(disk.content === '{"v":1}', 'mesure non écrite : ' + disk.content);
+  assert(!env.picked.length, '« Enregistrer sous » proposé pour un échec passager');
+  assert(r.how === 'retried', 'résultat : ' + r.how);
+});
+
+await test('Enregistrer : handle définitivement périmé et pas de dossier : « Enregistrer sous » sur le même nom, mesure écrite', async () => {
+  const disk = fakeDisk(); disk.flaky = 99;
+  const env = saveEnv(disk, { pickSaveAs: async name => { env.log.push('picker'); env.picked.push(name); disk.flaky = 0; return fakeHandle(disk, name); } });
+  const r = await fsv.writeProjectFile({ ...env, handle: fakeHandle(disk, 'Mon projet.walktest.json') });
+  assert(env.picked.join() === 'Mon projet.walktest.json', 'nom proposé : ' + env.picked.join());
+  assert(disk.content === '{"v":1}', 'mesure non écrite : ' + disk.content);
+  assert(r.how === 'saveas' && r.handle.name === 'Mon projet.walktest.json', 'résultat : ' + r.how);
+  assert(env.log[0] === 'backup', 'copie de secours pas en premier : ' + env.log.join(' > '));
+});
+
+await test('Enregistrer : « Enregistrer sous » annulé après InvalidStateError : rien n\'est perdu, pas de succès affiché', async () => {
+  const disk = fakeDisk(); disk.flaky = 99;
+  const env = saveEnv(disk, { pickSaveAs: async () => { throw new DOMException('cancel', 'AbortError'); } });
+  const r = await fsv.writeProjectFile({ ...env, handle: fakeHandle(disk) });
+  assert(r.how === 'notsaved', 'résultat : ' + r.how);
+  assert(env.log[0] === 'backup', 'copie de secours : ' + env.log.join(' > '));
+  assert(r.handle === null || r.handle === undefined, 'handle renvoyé alors que rien n\'a été écrit');
+});
+
+await test('Enregistrer : une autre erreur (permission refusée) n\'est pas masquée par « Enregistrer sous »', async () => {
+  const disk = fakeDisk();
+  const env = saveEnv(disk, { write: async () => { env.log.push('write'); throw new DOMException('denied', 'NotAllowedError'); } });
+  let err = null;
+  try { await fsv.writeProjectFile({ ...env, handle: fakeHandle(disk) }); } catch (e) { err = e; }
+  assert(err && err.name === 'NotAllowedError', 'erreur : ' + (err && err.name));
+  assert(!env.picked.length, 'boîte « Enregistrer sous » ouverte pour une autre erreur');
+  assert(env.log.filter(x => x === 'write').length === 1, 'écritures : ' + env.log.join(' > '));
+  assert(env.log[0] === 'backup', 'copie de secours pas en premier');
+});
+
+await test('Enregistrer : le handle rafraîchi doit être le même fichier (jamais un autre fichier du dossier)', async () => {
+  const disk = fakeDisk(); disk.flaky = 99;
+  const other = { ...fakeDir(disk), async getFileHandle(name) { return { ...fakeHandle(disk, 'Autre.walktest.json'), name: 'Autre.walktest.json' }; } };
+  const env = saveEnv(disk, { pickSaveAs: async name => { env.picked.push(name); disk.flaky = 0; return fakeHandle(disk, name); } });
+  await fsv.writeProjectFile({ ...env, handle: fakeHandle(disk, 'Projet.walktest.json'), dir: other });
+  assert(disk.content === '{"v":1}' && env.picked.length === 1, 'repli attendu sur « Enregistrer sous »');
+});
+
+await test('Enregistrer : copie de secours en échec : l\'enregistrement continue et le signale', async () => {
+  const disk = fakeDisk();
+  const env = saveEnv(disk, { backup: async () => { throw new Error('quota'); } });
+  const r = await fsv.writeProjectFile({ ...env, handle: fakeHandle(disk) });
+  assert(disk.content === '{"v":1}', 'mesure non écrite');
+  assert(r.backupOk === false, 'backupOk : ' + r.backupOk);
+});
+
+await test('Enregistrer : InvalidStateError reconnu par son nom ou par son message', () => {
+  assert(fsv.isInvalidState(new DOMException(INVALID_MSG, 'InvalidStateError')), 'par le nom');
+  assert(fsv.isInvalidState(new Error(INVALID_MSG)), 'par le message');
+  assert(!fsv.isInvalidState(new DOMException('x', 'NotAllowedError')), 'faux positif');
+});
+
+await test('Enregistrer : textes (FR, NL, EN) et branchement dans app.js', async () => {
+  for (const key of ['notify.savedRetry', 'notify.savedAs', 'notify.saveChanged']) {
+    assert(STRINGS[key], `texte ${key} absent`);
+    for (const l of LANGS) assert(STRINGS[key][l], `${key} en ${l}`);
+  }
+  const app = await (await fetch('../js/app.js')).text();
+  assert(app.includes('writeProjectFile('), 'app.js n\'appelle pas writeProjectFile');
+  const sw = await (await fetch('../sw.js')).text();
+  assert(sw.includes("'js/filesave.js'"), 'js/filesave.js absent de la liste APP du service worker');
+});
+
 const ko = results.filter(r => !r.ok).length;
 document.getElementById('out').innerHTML = results.map(r =>
   `<div class="${r.ok ? 'ok' : 'ko'}">${r.ok ? '✔' : '✘'} ${r.name}</div>` + (r.err ? `<pre>${r.err}</pre>` : '')
