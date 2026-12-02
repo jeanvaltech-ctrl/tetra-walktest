@@ -140,6 +140,10 @@ les classes CRG.
 - **Enregistrer** (Ctrl+S) : un fichier `<projet>.walktest.json` contient tout le projet (plans,
   calibration, seuils, mesures placées, identité radio et **trames radio brutes** horodatées,
   pour pouvoir tout recalculer plus tard). « Ouvrir… » reprend un projet.
+  Une copie de secours est écrite dans le navigateur **avant** chaque enregistrement. Si un autre
+  programme a modifié le fichier entre-temps (Dropbox, OneDrive, antivirus : Edge répond
+  « the state had changed since it was read from disk »), l'appli réessaie toute seule ; en dernier
+  recours elle propose « Enregistrer sous » sur le même nom. Aucune mesure n'est perdue.
 - **Exporter CSV** (par étage) : séparateur `;`, UTF-8 avec BOM, point décimal. Colonnes :
   `date;time;floor;segment;x;y;x_m;y_m;la;channel;rssi;c1;n1_la;n1_channel;n1_rssi;n1_cx;…;n4_cx;astrid_ok;no_service`
   (`x`, `y` en pixels du plan, origine en haut à gauche ; `x_m`, `y_m` si l'étage est calibré ;
@@ -211,6 +215,7 @@ trames non nécessaires supprimées). Ne jamais ajouter de vraie mesure au dép�
 | `js/strings.js` | **tous les textes de l'interface, FR / NL / EN côte à côte** (à relire / compléter ici) |
 | `js/i18n.js` | choix de la langue, traduction (`t()`), formatage des nombres |
 | `js/autosave.js` | copie de secours continue dans le navigateur (IndexedDB) |
+| `js/filesave.js` | enregistrement du projet avec reprise sur InvalidStateError (fichier modifié par Dropbox) |
 | `js/thresholds.js` | seuils RSSI et couleurs (classes du rapport CRG) |
 | `js/geometry.js` | transformation écran ↔ plan, calculs d'échelle |
 | `js/atp.js` | lecture des fichiers SCOUT `.atp` |

@@ -4,12 +4,12 @@
 // Les requêtes réseau revalident le cache HTTP du navigateur (cache: 'no-cache') : sans ça,
 // juste après une mise à jour, un module récent pouvait côtoyer un module encore en cache
 // HTTP (GitHub Pages : 10 min) et l'appli refusait de démarrer.
-const VERSION = 'v18';
+const VERSION = 'v19';
 const CACHE = `tetra-walktest-${VERSION}`;
 const APP = [
   './', 'index.html', 'manifest.webmanifest', 'icon.svg', 'css/app.css',
   'js/app.js', 'js/protocol.js', 'js/atp.js', 'js/geometry.js', 'js/planview.js', 'js/project.js',
-  'js/radio.js', 'js/thresholds.js', 'js/session.js', 'js/simport.js', 'js/render.js', 'js/export.js', 'js/autosave.js', 'js/folder.js', 'js/criterion.js', 'js/i18n.js', 'js/strings.js',
+  'js/radio.js', 'js/thresholds.js', 'js/session.js', 'js/simport.js', 'js/render.js', 'js/export.js', 'js/autosave.js', 'js/filesave.js', 'js/folder.js', 'js/criterion.js', 'js/i18n.js', 'js/strings.js',
 ];
 
 self.addEventListener('install', e => {
