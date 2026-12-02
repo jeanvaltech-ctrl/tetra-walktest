@@ -9,6 +9,7 @@ import { rssiColor, textOn, thresholdsPanelTail, DEFAULT_THRESHOLDS, NO_SERVICE,
 import { Session, floorStats, NO_SERVICE_MS, noServiceCause, isFreeze, statusAfterChange } from './session.js';
 import { SimPort } from './simport.js';
 import { AutoSave } from './autosave.js';
+import { writeProjectFile } from './filesave.js';
 import { readProjectFolder, newPlans, floorNameFromFile, compareFloorNames, PLANS_DIR, EXPORTS_DIR } from './folder.js';
 import { DEFAULT_CRITERION, sampleOk, floorCompliance, fmtPct } from './criterion.js';
 import { nf, fmtMeters, drawLabel, drawTrace, drawLegend, drawScaleBar, LEGEND_W } from './render.js';
@@ -44,16 +45,21 @@ function scheduleAutosave() {
   if (state.project && !autosaveTimer) autosaveTimer = setTimeout(autosaveNow, AUTOSAVE_MS);
 }
 
+/** Copie de secours dans le navigateur ; lève l'erreur (autosaveNow l'attrape, l'enregistrement la signale). */
+async function writeBackup() {
+  await autosave.save(state.project, {
+    session: state.session ? state.session.snapshot() : null,
+    dirty: state.dirty, fileHandle: state.fileHandle, dirHandle: state.dirHandle, floorId: state.floor.id,
+  });
+  state.autosavedAt = Date.now();
+}
+
 async function autosaveNow() {
   clearTimeout(autosaveTimer);
   autosaveTimer = 0;
   if (!state.project) return;
   try {
-    await autosave.save(state.project, {
-      session: state.session ? state.session.snapshot() : null,
-      dirty: state.dirty, fileHandle: state.fileHandle, dirHandle: state.dirHandle, floorId: state.floor.id,
-    });
-    state.autosavedAt = Date.now();
+    await writeBackup();
     renderSaveState();
   } catch (e) {
     console.warn('Sauvegarde automatique :', e);
@@ -433,8 +439,34 @@ async function saveProject(saveAs) {
   if (!target && !saveAs && state.dirHandle && await ensureWrite(state.dirHandle)) {
     target = await state.dirHandle.getFileHandle(`${fileSafe(state.dirHandle.name)}.walktest.json`, { create: true });
   }
-  const handle = await saveBlob(async () => new Blob([await serializeProject(project)], { type: 'application/json' }),
-    `${fileSafe(project.name)}.walktest.json`, projectType(), target);
+  const name = `${fileSafe(project.name)}.walktest.json`;
+  const makeBlob = async () => new Blob([await serializeProject(project)], { type: 'application/json' });
+
+  // fichier déjà connu : enregistrement avec reprise (Dropbox & co retouchent le fichier : InvalidStateError)
+  if (target && window.showSaveFilePicker && await ensureWrite(target)) {
+    const r = await writeProjectFile({
+      handle: target, dir: state.dirHandle, makeBlob,
+      write: writeHandle,
+      backup: writeBackup,   // copie de secours AVANT toute écriture
+      pickSaveAs: fname => showSaveFilePicker({ suggestedName: fname, types: [projectType()], ...(state.dirHandle ? { startIn: state.dirHandle } : {}) }),
+    });
+    if (r.how === 'notsaved') {
+      // rien n'a été écrit dans le fichier : le projet reste « non enregistré » ; la copie de secours le garde
+      notify(t('notify.saveChanged', { name: target.name }), 'ko', 15000);
+      renderSaveState();
+      return;
+    }
+    state.fileHandle = r.handle;
+    state.dirty = false;
+    const key = { direct: 'notify.saved', retried: 'notify.savedRetry', saveas: 'notify.savedAs' }[r.how];
+    notify(t(key, { name: r.handle.name }), r.how === 'direct' ? undefined : 'warn', r.how === 'direct' ? undefined : 10000);
+    if (!r.backupOk) setStatus(t('status.backupFailed', { msg: '' }));
+    renderSaveState();
+    autosaveNow();
+    return;
+  }
+
+  const handle = await saveBlob(makeBlob, name, projectType(), target);
   state.fileHandle = handle;
   state.dirty = false;
   notify(handle ? t('notify.saved', { name: handle.name }) : t('notify.savedDownload'));

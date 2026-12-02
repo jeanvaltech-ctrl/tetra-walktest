@@ -1609,7 +1609,7 @@ await test('Interface : bouton « Compter ce silence », bouton « Jeter », év
   assert(/addEventListener\('freeze'/.test(app) && /addEventListener\('resume'/.test(app), 'événements freeze / resume non écoutés');
   assert(/confirm\(t\('confirm\.discard'/.test(app), 'pas de confirmation avant de jeter les mesures');
   const sw = await (await fetch('../sw.js')).text();
-  assert(sw.includes(`VERSION = 'v18'`), 'version du service worker : ' + sw.match(/VERSION = '.*'/)?.[0]);
+  assert(sw.includes(`VERSION = 'v19'`), 'version du service worker : ' + sw.match(/VERSION = '.*'/)?.[0]);
 });
 
 await test('Mise à jour : les anciens points « silent » d\'un projet enregistré restent tels quels', async () => {
